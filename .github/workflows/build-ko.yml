@@ -42,7 +42,11 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld llvm bc flex bison libssl-dev libelf-dev cpio kmod zstd git
+          # 5.10 predates LLVM=1 support, so the cross toolchain has to be spelled
+          # out: bare `make ARCH=arm64 LLVM=1` compiles for the host and dies on
+          # aarch64-only constructs ("register 'sp' unsuitable ...").
+          sudo apt-get install -y -qq clang lld llvm gcc-aarch64-linux-gnu \
+            bc flex bison libssl-dev libelf-dev cpio kmod zstd git
 
       - name: Restore kernel source cache
         id: cache
@@ -74,8 +78,14 @@ jobs:
         run: |
           set -euo pipefail
           cd kernel/common
-          make -s ARCH=arm64 LLVM=1 O="$GITHUB_WORKSPACE/out" gki_defconfig
-          make -s ARCH=arm64 LLVM=1 O="$GITHUB_WORKSPACE/out" modules_prepare
+          MK="ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC=clang LD=ld.lld \
+              AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump \
+              STRIP=llvm-strip CLANG_TRIPLE=aarch64-linux-gnu- HOSTCC=gcc HOSTCXX=g++"
+          make -s $MK O="$GITHUB_WORKSPACE/out" gki_defconfig
+          # New clang on an old tree trips -Werror in code paths we never touch.
+          scripts/config --file "$GITHUB_WORKSPACE/out/.config" -d WERROR || true
+          make -s $MK O="$GITHUB_WORKSPACE/out" olddefconfig
+          make -s $MK O="$GITHUB_WORKSPACE/out" modules_prepare
           echo "prepared: $(ls "$GITHUB_WORKSPACE/out/include/generated" | head -3 | tr '\n' ' ')"
 
       - name: Build modules
@@ -88,7 +98,10 @@ jobs:
           mkdir -p dist
           for m in $MODS; do
             echo "=== building $m"
-            make -C "$SRC" O="$OUT" ARCH=arm64 LLVM=1 \
+            make -C "$SRC" O="$OUT" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+                 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy \
+                 OBJDUMP=llvm-objdump STRIP=llvm-strip \
+                 CLANG_TRIPLE=aarch64-linux-gnu- HOSTCC=gcc HOSTCXX=g++ \
                  M="$GITHUB_WORKSPACE/ko/$m" KBUILD_MODPOST_WARN=1 modules
             find "ko/$m" -name '*.ko' -exec cp -v {} dist/ \;
           done
