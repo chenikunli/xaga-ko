@@ -94,7 +94,8 @@ jobs:
           SRC="$GITHUB_WORKSPACE/kernel/common"
           OUT="$GITHUB_WORKSPACE/out"
           MODS="${{ inputs.modules }}"
-          [ -n "$MODS" ] || MODS="$(ls -d ko/*/ | xargs -n1 basename | tr '\n' ' ')"
+          # ko/include holds headers shared by modules, it is not a module dir
+          [ -n "$MODS" ] || MODS="$(ls -d ko/*/ | xargs -n1 basename | grep -vx include | tr '\n' ' ')"
           mkdir -p dist
           for m in $MODS; do
             echo "=== building $m"
