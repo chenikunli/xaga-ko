@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 env:
-  KERNEL_BRANCH: common-android12-5.10-2024-11
+  KERNEL_BRANCH: android12-5.10-lts
   # Only used to label the build; loading does not depend on it (see header).
   TARGET_UTS: 5.10.226-android12-9-00047-g4968e29b7f92-ab12786767
 
@@ -49,29 +49,26 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: kernel
-          key: gki-src-${{ env.KERNEL_BRANCH }}-v2
+          key: gki-src-${{ env.KERNEL_BRANCH }}-v3
 
       - name: Sync GKI source
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          mkdir -p ~/bin
-          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
-          chmod +x ~/bin/repo
-          export PATH="$HOME/bin:$PATH"
-          mkdir -p kernel && cd kernel
-          git config --global user.name ci
-          git config --global user.email ci@local
-          repo init -q -u https://android.googlesource.com/kernel/manifest -b "$KERNEL_BRANCH" --depth=1
-          repo sync -q -c --no-tags --no-clone-bundle -j"$(nproc)" common
-          du -sh common
+          mkdir -p kernel
+          # Only kernel/common is needed for headers. No repo/manifest involved:
+          # the manifest branch android12-5.10-2024-11 pins a project revision
+          # that no longer exists, while the branch itself does.
+          git clone --depth 1 -b "$KERNEL_BRANCH" \
+            https://android.googlesource.com/kernel/common kernel/common
+          du -sh kernel/common
 
       - name: Save kernel source cache
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: kernel
-          key: gki-src-${{ env.KERNEL_BRANCH }}-v2
+          key: gki-src-${{ env.KERNEL_BRANCH }}-v3
 
       - name: Prepare for external module builds
         run: |
