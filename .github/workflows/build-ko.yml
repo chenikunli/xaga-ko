@@ -81,17 +81,20 @@ jobs:
           MK="ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC=clang LD=ld.lld \
               AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump \
               STRIP=llvm-strip CLANG_TRIPLE=aarch64-linux-gnu- HOSTCC=gcc HOSTCXX=g++"
-          make -s $MK O="$GITHUB_WORKSPACE/out" gki_defconfig
-          # New clang on an old tree trips -Werror in code paths we never touch.
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          # The device's own .config, not gki_defconfig. struct module is laid out
+          # according to these options; a module built against a different layout
+          # has its init/exit pointers read from the wrong offsets, which shows up
+          # as "module loads but its init never runs" and as a panic on rmmod.
+          gzip -dc "$GITHUB_WORKSPACE/config/stock_5.10.226.config.gz" \
+            > "$GITHUB_WORKSPACE/out/.config"
+          # WERROR only affects warnings, not layouts.
           scripts/config --file "$GITHUB_WORKSPACE/out/.config" -d WERROR || true
-          # Keeps the lockdep shims in ko/include compiling to no-ops, so the
-          # module references no lockdep symbols that may not be exported.
-          for sym in LOCKDEP PROVE_LOCKING DEBUG_LOCK_ALLOC LOCK_STAT PROVE_RCU; do
-            scripts/config --file "$GITHUB_WORKSPACE/out/.config" -d "$sym" || true
-          done
           make -s $MK O="$GITHUB_WORKSPACE/out" olddefconfig
           make -s $MK O="$GITHUB_WORKSPACE/out" modules_prepare
-          echo "prepared: $(ls "$GITHUB_WORKSPACE/out/include/generated" | head -3 | tr '\n' ' ')"
+          echo "--- layout-relevant options in the resolved config ---"
+          grep -E '^CONFIG_(MODULES|MODULE_UNLOAD|MODVERSIONS|KALLSYMS|KALLSYMS_ALL|TRACEPOINTS|LIVEPATCH|MODULE_SIG|JUMP_LABEL)=' \
+            "$GITHUB_WORKSPACE/out/.config" || true
 
       - name: Build modules
         run: |
