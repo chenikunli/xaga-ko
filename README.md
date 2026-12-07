@@ -4,16 +4,18 @@
 
 不重新编内核、不刷 boot、不动 vendor 分区。
 
-## 为什么需要"缓存"
+## 为什么不需要编译整个内核
 
-树外模块要能被内核接受，需要两样东西：
+加载 `.ko` 只需要内核**接受**它。两个门槛：
 
-| 需求 | 来源 |
-|---|---|
-| 内核头文件、生成的 `include/generated/*` | 内核源码树 |
-| **`Module.symvers`**（每个导出符号的 CRC） | **只有完整编译过一次内核才会产生** |
+| 门槛 | 是否需要满足 | 依据 |
+|---|---|---|
+| vermagic 字符串一致 | **不需要** | 你机器上已经能用的 `susfs_guard_lkm-android12-5.10.ko` 和 `droid_lkm.ko`，vermagic 都是 `5.10.252-dirty`，而设备是 `5.10.226-android12-9-...`，差了一整个 sublevel 照样加载 |
+| 符号 CRC（`Module.symvers`）一致 | **不需要** | 同上，那两个模块是在没有本机 symvers 的情况下编的 |
 
-`Module.symvers` 是硬门槛：`CONFIG_MODVERSIONS=y` 的内核在加载模块时逐符号比对 CRC，模块里没有对应 CRC 或数值不符就拒载。所以本仓库第一次会下载一份打包好的内核树（约 300–500 MB），之后每次都复用，编译本身只要 1–2 分钟。
+原因是 `ksud insmod` 加载模块时带了 `MODULE_INIT_IGNORE_VERMAGIC | MODULE_INIT_IGNORE_MODVERSIONS`——跳过这两项检查。
+
+所以本仓库只需要**内核头文件**（编译用），第一次同步一次 GKI 源码并缓存，之后每次构建 3–6 分钟。
 
 ## 目录
 

@@ -2,17 +2,24 @@ name: Build kernel modules
 
 # Builds out-of-tree .ko files for the stock xaga kernel.
 #
-# The only heavy dependency is Module.symvers (per-symbol CRCs), which a
-# CONFIG_MODVERSIONS kernel compares at load time. It can only be produced by a
-# real kernel compile, so this workflow downloads a prebuilt kernel-tree tarball
-# (source + out/ + Module.symvers, ~1 file) instead of syncing Google's repo and
-# rebuilding the kernel on every run.
+# This repo is self-contained: it syncs Google's GKI source for the matching
+# branch (cached between runs), prepares it for external module builds, and
+# compiles what is under ko/.
+#
+# Why no full kernel build is needed:
+#   ksud insmod loads modules with MODULE_INIT_IGNORE_VERMAGIC|IGNORE_MODVERSIONS.
+#   Proof: the published susfs_guard_lkm-android12-5.10.ko and droid_lkm.ko that
+#   run fine on this device both carry `vermagic=5.10.252-dirty`, while the
+#   device reports 5.10.226-android12-9-... — a mismatch the kernel would reject
+#   if those flags were not set. So neither vermagic nor per-symbol CRCs have to
+#   match, and Module.symvers (which only a full kernel compile produces) is not
+#   required. modpost warnings are downgraded with KBUILD_MODPOST_WARN=1.
 
 on:
   workflow_dispatch:
     inputs:
       modules:
-        description: 'Space separated module dirs under ko/ (default: all)'
+        description: 'Space separated module dirs under ko/ (empty = all)'
         type: string
         default: ''
 
@@ -20,19 +27,14 @@ permissions:
   contents: read
 
 env:
-  # Release that carries kernel-tree-<branch>.tar.zst
-  CACHE_REPO: chenikunli/GKI_KernelSU_SUSFS
-  CACHE_TAG: kernel-cache
   KERNEL_BRANCH: common-android12-5.10-2024-11
-  KERNEL_TREE: android12-5.10
-  # Must equal the target kernel's UTS_RELEASE suffix or check_modinfo() rejects
-  # the module before any other check runs.
-  KERNEL_LOCALVERSION: -android12-9-00047-g4968e29b7f92-ab12786767
+  # Only used to label the build; loading does not depend on it (see header).
+  TARGET_UTS: 5.10.226-android12-9-00047-g4968e29b7f92-ab12786767
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -40,38 +42,63 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld llvm zstd bc flex bison libssl-dev libelf-dev cpio kmod
+          sudo apt-get install -y -qq clang lld llvm bc flex bison libssl-dev libelf-dev cpio kmod zstd git
 
-      - name: Fetch prebuilt kernel tree
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Restore kernel source cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: kernel
+          key: gki-src-${{ env.KERNEL_BRANCH }}-v2
+
+      - name: Sync GKI source
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          gh release download "$CACHE_TAG" -R "$CACHE_REPO" \
-            -p "kernel-tree-${KERNEL_TREE}.tar.zst" -D .
-          ls -lh kernel-tree-*.tar.zst
-          tar -I zstd -xf kernel-tree-*.tar.zst
-          test -f out/Module.symvers || { echo "::error::Module.symvers missing"; exit 1; }
-          test -f common/Makefile || { echo "::error::kernel source missing"; exit 1; }
-          echo "symvers entries: $(wc -l < out/Module.symvers)"
+          mkdir -p ~/bin
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+          chmod +x ~/bin/repo
+          export PATH="$HOME/bin:$PATH"
+          mkdir -p kernel && cd kernel
+          git config --global user.name ci
+          git config --global user.email ci@local
+          repo init -q -u https://android.googlesource.com/kernel/manifest -b "$KERNEL_BRANCH" --depth=1
+          repo sync -q -c --no-tags --no-clone-bundle -j"$(nproc)" common
+          du -sh common
+
+      - name: Save kernel source cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: kernel
+          key: gki-src-${{ env.KERNEL_BRANCH }}-v2
+
+      - name: Prepare for external module builds
+        run: |
+          set -euo pipefail
+          cd kernel/common
+          make -s ARCH=arm64 LLVM=1 O="$GITHUB_WORKSPACE/out" gki_defconfig
+          make -s ARCH=arm64 LLVM=1 O="$GITHUB_WORKSPACE/out" modules_prepare
+          echo "prepared: $(ls "$GITHUB_WORKSPACE/out/include/generated" | head -3 | tr '\n' ' ')"
 
       - name: Build modules
         run: |
           set -euo pipefail
-          SRC="$PWD/common"
-          OUT="$PWD/out"
+          SRC="$GITHUB_WORKSPACE/kernel/common"
+          OUT="$GITHUB_WORKSPACE/out"
           MODS="${{ inputs.modules }}"
           [ -n "$MODS" ] || MODS="$(ls -d ko/*/ | xargs -n1 basename | tr '\n' ' ')"
           mkdir -p dist
           for m in $MODS; do
             echo "=== building $m"
-            make -C "$SRC" O="$OUT" ARCH=arm64 LLVM=1 M="$PWD/ko/$m" modules
+            make -C "$SRC" O="$OUT" ARCH=arm64 LLVM=1 \
+                 M="$GITHUB_WORKSPACE/ko/$m" KBUILD_MODPOST_WARN=1 modules
             find "ko/$m" -name '*.ko' -exec cp -v {} dist/ \;
           done
           ls -l dist/
           for f in dist/*.ko; do
             echo "--- $f"
-            modinfo "$f" | grep -E '^(vermagic|name|license|description)' || true
+            modinfo "$f" 2>/dev/null | grep -E '^(name|license|vermagic)' || true
           done
 
       - name: Upload modules
