@@ -84,6 +84,11 @@ jobs:
           make -s $MK O="$GITHUB_WORKSPACE/out" gki_defconfig
           # New clang on an old tree trips -Werror in code paths we never touch.
           scripts/config --file "$GITHUB_WORKSPACE/out/.config" -d WERROR || true
+          # Keeps the lockdep shims in ko/include compiling to no-ops, so the
+          # module references no lockdep symbols that may not be exported.
+          for sym in LOCKDEP PROVE_LOCKING DEBUG_LOCK_ALLOC LOCK_STAT PROVE_RCU; do
+            scripts/config --file "$GITHUB_WORKSPACE/out/.config" -d "$sym" || true
+          done
           make -s $MK O="$GITHUB_WORKSPACE/out" olddefconfig
           make -s $MK O="$GITHUB_WORKSPACE/out" modules_prepare
           echo "prepared: $(ls "$GITHUB_WORKSPACE/out/include/generated" | head -3 | tr '\n' ' ')"
