@@ -73,3 +73,27 @@ rmmod ntsync
 ## 许可
 
 `ko/ntsync/ntsync.c` 来自 Linux 内核（GPL-2.0），其余为本仓库脚本。
+
+## 实测结论（2026-12-08）
+
+流水线本身工作正常：headers 缓存 + 编译一轮约 4 分钟，产出可加载的 `.ko`。
+
+**但 ntsync 在这台机器上用不了**，实测记录：
+
+| 观察 | 结果 |
+|---|---|
+| `ksud insmod ntsync.ko` | 返回成功，`/proc/modules` 可见，`/sys/module/ntsync/initstate=live` |
+| `/dev/ntsync` | **始终不出现** |
+| `/sys/class/misc/ntsync` | **不存在**（`/proc/misc` 条目数不变） |
+| 对照：极简 probe 模块（只 `misc_register` + `pr_info`） | 同样加载成功、同样**没有**设备、`dmesg` 里也没有它的 `pr_info` |
+| `rmmod ntsync` | **内核 panic → 手机重启** |
+
+结论：模块被加载了，但**它的 `init` 没有被正确执行**。用 `gki_defconfig` 和用设备原版 `config.gz` 编出来的结果一样，说明不是单一 config 选项的问题，而是内核版本差异（GKI 5.10.276 头文件 vs 设备 5.10.226 + 小米补丁）导致 `struct module` 等核心结构的解释不一致。
+
+`rmmod` 会 panic，是因为卸载路径按错误的字段偏移去操作 `__this_module`。
+
+### 因此
+
+- **不要 `rmmod` 这些模块**，要卸载就重启（重启后不会自动加载）。
+- ntsync 想要真正可用，只能**编进内核**（AK3 路线），树外模块在当前条件下不可靠。
+- 本仓库的基础设施（缓存 headers、4 分钟构建、任意 `ko/<name>/`）可以继续用于别的模块，但每个新模块都要先做「init 是否真的执行」的验证，别假设加载成功就等于工作正常。
